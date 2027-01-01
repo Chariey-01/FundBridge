@@ -49,6 +49,9 @@ class BeneficiaryProfile(Timestamped, db.Model):
 class Campaign(Timestamped, db.Model):
     id = db.Column(db.String(36), primary_key=True, default=uuid_str)
     creator_id = db.Column(db.String(36), db.ForeignKey("user.id"), nullable=False, index=True)
+    # Optional. Individuals can still organize campaigns with this left empty.
+    # When set, the organization owns the campaign; creator_id remains the acting person.
+    organization_id = db.Column(db.String(36), db.ForeignKey("organization.id"), nullable=True, index=True)
     beneficiary_id = db.Column(db.String(36), db.ForeignKey("beneficiary_profile.id"), nullable=False, index=True)
     title = db.Column(db.String(160), nullable=False); slug = db.Column(db.String(180), unique=True, nullable=False)
     description = db.Column(db.Text, nullable=False); category = db.Column(db.String(80), nullable=False)

@@ -30,7 +30,6 @@ from app.models.core import (
     AuditLog,
     BeneficiaryProfile,
     Campaign,
-    CampaignStatus,
     Payout,
     PayoutStatus,
     Role,
@@ -38,6 +37,7 @@ from app.models.core import (
 )
 from app.security.auth import roles_allowed
 from app.services.ledger import available_funds
+from app.services.organization_publication import is_publicly_published
 
 bp = Blueprint("operations", __name__)
 
@@ -116,6 +116,12 @@ def _profile(p: BeneficiaryProfile) -> dict:
             "has_payout_destination": bool(p.payout_destination_reference), "revision": profile_revision(p)}
 
 
+def _campaign_beneficiary(p: BeneficiaryProfile) -> dict:
+    """Creator-safe selection data; never expose contact or payout details."""
+    return {"id": p.id, "display_name": p.display_name, "country_code": p.country_code,
+            "verification_status": p.verification_status}
+
+
 @bp.get("/beneficiaries")
 @roles_allowed(Role.agent, Role.reviewer, Role.admin)
 def list_beneficiaries():
@@ -126,6 +132,18 @@ def list_beneficiaries():
             raise ValueError("VALIDATION_ERROR")
         query = query.filter_by(verification_status=status)
     return ok([_profile(p) for p in query.order_by(BeneficiaryProfile.created_at.desc()).limit(100)])
+
+
+@bp.get("/beneficiaries/lookup")
+@roles_allowed(Role.creator, Role.admin)
+def campaign_beneficiary_lookup():
+    """Allow campaign creators to choose a beneficiary without disclosing private profiles."""
+    term = (request.args.get("q") or "").strip()[:100]
+    query = BeneficiaryProfile.query
+    if term:
+        pattern = "%" + term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+        query = query.filter(BeneficiaryProfile.display_name.ilike(pattern, escape="\\"))
+    return ok([_campaign_beneficiary(p) for p in query.order_by(BeneficiaryProfile.display_name, BeneficiaryProfile.id).limit(100)])
 
 
 @bp.get("/beneficiaries/<profile_id>")
@@ -182,7 +200,7 @@ def campaign_funds(campaign_id: str):
     if beneficiary and beneficiary.user_id:
         owner_ids.add(beneficiary.user_id)
     full = actor is not None and (actor.id in owner_ids or actor.role in (Role.reviewer.value, Role.admin.value))
-    if campaign.status != CampaignStatus.published and not full:
+    if not is_publicly_published(campaign) and not full:
         return unauthenticated() if actor is None else error("FORBIDDEN", "You are not authorized to perform this action.", 403)
 
     currency = campaign.goal_currency

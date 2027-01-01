@@ -33,6 +33,8 @@ import type {
   SimulatorMeta,
   SimulatorSmsReply,
   SimulatorUssdReply,
+  StatusExplanation,
+  StatusExplanationRequest,
   SupportRequest,
   Translation,
   TranslateRequest,
@@ -48,10 +50,38 @@ export type VerificationStatus = "unverified" | "verified" | "reverification_req
 export interface Campaign {
   id: string; title: string; slug: string; description: string; category: string;
   goal: Money; status: CampaignStatus; review_status: string;
+  /** Set when an organization owns the campaign. Absent only on older responses. */
+  organization_id?: string | null;
 }
+/** GET /campaigns/{id}: public fields plus ledger-backed raised; beneficiary_id only for the creator and staff */
+export interface CampaignDetail extends Campaign { raised: Money; beneficiary_id?: string }
+/** GET /beneficiaries/me/campaigns item (beneficiary only, every status of the caller's own campaigns) */
+export interface BeneficiaryCampaign extends Campaign { beneficiary_id: string; raised: Money; created_at: string; updated_at: string }
+/** GET /campaigns/review-queue item (reviewer, admin): submitted campaigns, oldest first */
+export interface ReviewQueueItem extends Campaign { beneficiary_id: string; raised: Money; submitted_at: string }
+export interface PageMeta { page: number; page_size: number; total: number }
 export interface CampaignInput {
   beneficiary_id: string; title: string; slug: string; description: string; category: string;
   goal_amount: string; goal_currency: string;
+  /** Omit for a campaign organized by the signed-in person rather than an organization. */
+  organization_id?: string;
+}
+export type OrganizationRole = "owner" | "admin" | "campaign_manager" | "member";
+export interface Organization {
+  id: string; legal_name: string; display_name: string; slug: string; description: string;
+  country_code: string; verification_status: VerificationStatus | "unverified" | "verified" | "rejected";
+  /** Public explanation. Null when the organization has not been rejected. */
+  rejection_reason?: string | null;
+  /** Present only for a reviewer or admin who is not a member of this organization. */
+  internal_review_note?: string | null;
+  membership?: { role: OrganizationRole; status: string };
+}
+export interface OrganizationInput {
+  legal_name: string; display_name: string; slug: string; description?: string; country_code: string;
+}
+export interface OrganizationMember {
+  /** Omitted for ordinary members. Owners, admins and campaign managers still receive it. */
+  user_id?: string; email?: string | null; role: OrganizationRole; status: string;
 }
 export interface CampaignFunds {
   campaign_id: string; goal: Money; visibility: "public" | "full"; source: "ledger"; as_of: string;
@@ -71,6 +101,7 @@ export interface BeneficiaryProfile {
   /** Send back unchanged when verifying; a 409 PROFILE_CHANGED means the profile changed after review. */
   revision: string;
 }
+export interface CampaignBeneficiary { id: string; display_name: string; country_code: string; verification_status: VerificationStatus }
 export interface Session { access_token: string; user: { id: string; role: Role } }
 export interface AccountSummary { id: string; email: string | null; phone_number: string | null; role: Role; status: string }
 
@@ -154,8 +185,9 @@ export function channelModes(status: IntegrationStatus, payoutProvider: string):
   return { sms, ussd, ai, payouts };
 }
 
-/** Outcome of returning from PayPal. Only "confirmed" may be shown as a successful donation. */
-export type PayPalReturnOutcome = "confirmed" | "not_approved" | "provider_unavailable" | "needs_review" | "pending";
+/** Outcome of returning from PayPal. Only "confirmed" may be shown as a successful donation; "failed" means the
+ * server recorded the payment as not completed (a new donation is needed). */
+export type PayPalReturnOutcome = "confirmed" | "failed" | "not_approved" | "provider_unavailable" | "needs_review" | "pending";
 
 // ------------------------------------------------------------------ client
 
@@ -189,7 +221,9 @@ export class FundBridgeClient {
     if (opts.body !== undefined) headers["Content-Type"] = "application/json";
     if (this.token) headers["Authorization"] = `Bearer ${this.token}`;
     if (opts.idempotencyKey) headers["Idempotency-Key"] = opts.idempotencyKey;
-    const res = await this.fetchImpl(url, { method, headers, body: opts.body === undefined ? undefined : JSON.stringify(opts.body) });
+    // Fetch's TypeScript signature does not accept URL even though browsers do;
+    // pass a string so injected/browser fetch implementations behave identically.
+    const res = await this.fetchImpl(url.toString(), { method, headers, body: opts.body === undefined ? undefined : JSON.stringify(opts.body) });
     const requestId = res.headers.get("X-Request-ID");
     const text = await res.text();
     const json = text ? JSON.parse(text) : null;
@@ -226,10 +260,29 @@ export class FundBridgeClient {
 
   // campaigns
   listCampaigns(filter: { q?: string; category?: string } = {}) { return this.data<Campaign[]>("GET", "/api/v1/campaigns", { query: filter }); }
-  getCampaign(id: string) { return this.data<Campaign>("GET", `/api/v1/campaigns/${encodeURIComponent(id)}`); }
+  getCampaign(id: string) { return this.data<CampaignDetail>("GET", `/api/v1/campaigns/${encodeURIComponent(id)}`); }
+  async beneficiaryCampaigns(page = 1, pageSize = 20) {
+    const r = await this.request<BeneficiaryCampaign[]>("GET", "/api/v1/beneficiaries/me/campaigns", { query: { page: String(page), page_size: String(pageSize) } });
+    return { items: r.data, page: r.meta as unknown as PageMeta };
+  }
+  async reviewQueue(page = 1, pageSize = 20) {
+    const r = await this.request<ReviewQueueItem[]>("GET", "/api/v1/campaigns/review-queue", { query: { page: String(page), page_size: String(pageSize) } });
+    return { items: r.data, page: r.meta as unknown as PageMeta };
+  }
   campaignFunds(id: string) { return this.data<CampaignFunds>("GET", `/api/v1/campaigns/${encodeURIComponent(id)}/funds`); }
   myCampaigns() { return this.data<Campaign[]>("GET", "/api/v1/me/campaigns"); }
   createCampaign(input: CampaignInput) { return this.data<Campaign>("POST", "/api/v1/campaigns", { body: input }); }
+  myOrganizations() { return this.data<Organization[]>("GET", "/api/v1/organizations/me"); }
+  getOrganization(id: string) { return this.data<Organization>("GET", `/api/v1/organizations/${encodeURIComponent(id)}`); }
+  createOrganization(input: OrganizationInput) { return this.data<Organization>("POST", "/api/v1/organizations", { body: input }); }
+  organizationMembers(id: string) { return this.data<OrganizationMember[]>("GET", `/api/v1/organizations/${encodeURIComponent(id)}/members`); }
+  addOrganizationMember(id: string, input: { email: string; role: OrganizationRole }) {
+    return this.data<{ user_id: string; role: OrganizationRole; status: string }>("POST", `/api/v1/organizations/${encodeURIComponent(id)}/members`, { body: input });
+  }
+  organizationCampaigns(id: string) { return this.data<Campaign[]>("GET", `/api/v1/organizations/${encodeURIComponent(id)}/campaigns`); }
+  reviewOrganization(id: string, decision: "verify" | "reject", input: { reason?: string; internal_note?: string } = {}) {
+    return this.data<Organization>("POST", `/api/v1/organizations/${encodeURIComponent(id)}/verification`, { body: { decision, ...input } });
+  }
   updateCampaign(id: string, changes: Partial<Pick<Campaign, "title" | "description" | "category">>) { return this.data<Campaign>("PATCH", `/api/v1/campaigns/${encodeURIComponent(id)}`, { body: changes }); }
   submitCampaign(id: string) { return this.data<Campaign>("POST", `/api/v1/campaigns/${encodeURIComponent(id)}/submit`); }
   reviewCampaign(id: string, decision: "approve" | "reject") { return this.data<Campaign>("POST", `/api/v1/campaigns/${encodeURIComponent(id)}/review`, { body: { decision } }); }
@@ -276,7 +329,9 @@ export class FundBridgeClient {
     }
     const donation = await this.getDonation(donationId);
     if (donation.status === "completed") outcome = "confirmed";
-    else if (outcome === "pending" && presentDonation(donation.status).final) outcome = "needs_review";
+    // The server decided: PayPal declined/denied the capture or the order was cancelled (reconciliation, 9d3f80c).
+    else if (donation.status === "failed" || donation.status === "cancelled") outcome = "failed";
+    else if (presentDonation(donation.status).final) outcome = "needs_review";
     return { outcome, donation, presentation: presentDonation(donation.status), error: failure };
   }
 
@@ -297,6 +352,7 @@ export class FundBridgeClient {
     return this.data<{ id: string; verification_status: VerificationStatus }>("POST", "/api/v1/beneficiaries", { body: input });
   }
   listBeneficiaries(verificationStatus?: VerificationStatus) { return this.data<BeneficiaryProfile[]>("GET", "/api/v1/beneficiaries", { query: { verification_status: verificationStatus } }); }
+  findCampaignBeneficiaries(query?: string) { return this.data<CampaignBeneficiary[]>("GET", "/api/v1/beneficiaries/lookup", { query: { q: query } }); }
   getBeneficiary(id: string) { return this.data<BeneficiaryProfile>("GET", `/api/v1/beneficiaries/${encodeURIComponent(id)}`); }
   decideVerification(id: string, decision: "verify" | "reject", revision: string, reason?: string) {
     return this.data<BeneficiaryProfile>("POST", `/api/v1/beneficiaries/${encodeURIComponent(id)}/verification`, { body: { decision, revision, reason } });
@@ -328,5 +384,7 @@ export class FundBridgeClient {
   async draftCampaign(input: CampaignDraftRequest) { const r = await this.request<CampaignDraft>("POST", "/api/v1/ai/campaign-draft", { body: input }); return { draft: r.data, meta: r.meta as unknown as AIMeta }; }
   async translate(input: TranslateRequest) { const r = await this.request<Translation>("POST", "/api/v1/ai/translate", { body: input }); return { translation: r.data, meta: r.meta as unknown as AIMeta }; }
   async askAssistant(input: AssistantRequest) { const r = await this.request<AssistantReply>("POST", "/api/v1/ai/beneficiary-assistant", { body: input }); return { reply: r.data, meta: r.meta as unknown as AIMeta }; }
+  /** Read-only. Show data.status_label/confirmed as the status; the explanation is supporting text. */
+  async explainStatus(input: StatusExplanationRequest) { const r = await this.request<StatusExplanation>("POST", "/api/v1/ai/status-explanation", { body: input }); return { explanation: r.data, meta: r.meta as unknown as AIMeta }; }
   async aiSearch(input: CampaignSearchRequest) { const r = await this.request<CampaignSearchResult>("POST", "/api/v1/ai/campaign-search", { body: input }); return { result: r.data, meta: r.meta as unknown as AIMeta }; }
 }
