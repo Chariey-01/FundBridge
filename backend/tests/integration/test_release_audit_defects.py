@@ -38,21 +38,17 @@ def test_login_without_an_identifier_is_rejected(client, app, payload):
     assert "access_token" not in res.get_json().get("data", {})
 
 
-@pytest.mark.xfail(strict=True, reason="AUD-4: non-string email reaches the database and returns 500 "
-                                       "(routes.py register)")
 def test_register_rejects_a_non_string_email_with_400(client):
     res = client.post("/api/v1/auth/register", json={"email": {"x": 1}, "password": PASSWORD})
     assert res.status_code == 400, res.get_json()
 
 
-@pytest.mark.xfail(strict=True, reason="AUD-5: emails are stored and matched case-sensitively (routes.py register/login)")
 def test_login_matches_email_case_insensitively(client):
     assert client.post("/api/v1/auth/register", json={"email": "Mixed.Case@Example.test", "password": PASSWORD}).status_code == 201
     res = client.post("/api/v1/auth/login", json={"email": "mixed.case@example.test", "password": PASSWORD})
     assert res.status_code == 200, res.get_json()
 
 
-@pytest.mark.xfail(strict=True, reason="AUD-6: register accepts any string as an email address (routes.py register)")
 def test_register_rejects_a_malformed_email(client):
     res = client.post("/api/v1/auth/register", json={"email": "not-an-email", "password": PASSWORD})
     assert res.status_code == 400, res.get_json()
@@ -70,8 +66,6 @@ def _draft(client, seeded):
     return res.get_json()["data"]["id"]
 
 
-@pytest.mark.xfail(strict=True, reason="AUD-3: PATCH /campaigns/<id> skips the create rules "
-                                       "(description >= 20 chars) (routes.py update_campaign)")
 def test_campaign_edit_enforces_the_create_description_rule(client, seeded):
     campaign_id = _draft(client, seeded)
     res = client.patch(f"/api/v1/campaigns/{campaign_id}", headers=auth(client, "creator@example.test"),
@@ -79,8 +73,6 @@ def test_campaign_edit_enforces_the_create_description_rule(client, seeded):
     assert res.status_code == 400, res.get_json()
 
 
-@pytest.mark.xfail(strict=True, reason="AUD-3: PATCH accepts a title longer than the 160-character column; "
-                                       "PostgreSQL then returns 500 (routes.py update_campaign)")
 def test_campaign_edit_rejects_an_overlong_title_with_400(client, seeded):
     campaign_id = _draft(client, seeded)
     res = client.patch(f"/api/v1/campaigns/{campaign_id}", headers=auth(client, "creator@example.test"),

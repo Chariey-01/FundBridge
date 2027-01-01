@@ -4,7 +4,7 @@ from decimal import Decimal, InvalidOperation
 from flask import Blueprint, abort, current_app, g, jsonify, request
 from flask_jwt_extended import create_access_token
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy import or_, text
+from sqlalchemy import func, or_, text
 
 from app.extensions import db
 from app.integrations.core_adapters import jwt_actor_resolver, raised_total
@@ -24,9 +24,26 @@ api = Blueprint("api_v1", __name__)
 MONEY = Decimal("0.01")
 
 def ok(data, status=200, meta=None): return jsonify(data=data, meta=meta or {}), status
+EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+CAMPAIGN_EDIT_FIELDS = {"title", "description", "category"}
+
 def body():
     value = request.get_json(silent=True)
     if not isinstance(value, dict): raise ValueError("VALIDATION_ERROR")
+    return value
+def normalize_email(value):
+    if not isinstance(value, str): raise ValueError("VALIDATION_ERROR")
+    email = value.strip().lower()
+    if not EMAIL_RE.fullmatch(email) or len(email) > 255: raise ValueError("VALIDATION_ERROR")
+    return email
+def optional_phone(value):
+    if value in (None, ""): return None
+    if not isinstance(value, str): raise ValueError("VALIDATION_ERROR")
+    phone = value.strip()
+    if not phone or len(phone) > 32: raise ValueError("VALIDATION_ERROR")
+    return phone
+def require_password(value):
+    if not isinstance(value, str) or len(value) < 12: raise ValueError("VALIDATION_ERROR")
     return value
 def money(value):
     try: amount = Decimal(str(value)).quantize(MONEY)
@@ -71,8 +88,10 @@ def public_config():
 
 @api.post("/auth/register")
 def register():
-    data=body(); email=data.get("email"); phone=data.get("phone_number"); password=data.get("password")
-    if not password or len(password) < 12 or not (email or phone): raise ValueError("VALIDATION_ERROR")
+    data=body(); password=require_password(data.get("password"))
+    email = normalize_email(data.get("email")) if data.get("email") not in (None, "") else None
+    phone = optional_phone(data.get("phone_number"))
+    if not email and not phone: raise ValueError("VALIDATION_ERROR")
     user=User(email=email, phone_number=phone, role=Role.donor); user.set_password(password)
     try: db.session.add(user); db.session.commit()
     except IntegrityError: db.session.rollback(); raise ValueError("ACCOUNT_ALREADY_EXISTS")
@@ -84,8 +103,11 @@ def login():
     # A missing identity must not turn into ``email IS NULL OR phone_number IS NULL``.
     # Keep the same generic 401 response as every other invalid credential attempt.
     identity = email.strip() if isinstance(email, str) and email.strip() else phone.strip() if isinstance(phone, str) and phone.strip() else None
-    if identity is None: raise PermissionError("INVALID_CREDENTIALS")
-    user=User.query.filter((User.email==identity) | (User.phone_number==identity)).first()
+    if identity is None or not isinstance(password, str): raise PermissionError("INVALID_CREDENTIALS")
+    if isinstance(email, str) and email.strip():
+        user=User.query.filter(func.lower(User.email)==identity.lower()).first()
+    else:
+        user=User.query.filter((User.phone_number==identity) | (func.lower(User.email)==identity.lower())).first()
     if not user or user.status != "active" or not user.check_password(password): raise PermissionError("INVALID_CREDENTIALS")
     return ok({"access_token":create_access_token(identity=user.id),"user":{"id":user.id,"role":user.role.value}})
 
@@ -150,8 +172,20 @@ def update_campaign(campaign_id):
     u=current_user(); x=Campaign.query.get_or_404(campaign_id)
     if u.id != x.creator_id or x.status != CampaignStatus.draft: raise PermissionError("FORBIDDEN")
     data=body()
-    for key in ("title","description","category"):
-        if key in data and isinstance(data[key],str) and data[key].strip(): setattr(x,key,data[key].strip())
+    if set(data) - CAMPAIGN_EDIT_FIELDS: raise ValueError("VALIDATION_ERROR")
+    if "title" in data:
+        if not isinstance(data["title"], str): raise ValueError("VALIDATION_ERROR")
+        title=data["title"].strip()
+        if not (3<=len(title)<=160): raise ValueError("VALIDATION_ERROR")
+        x.title=title
+    if "description" in data:
+        if not isinstance(data["description"], str): raise ValueError("VALIDATION_ERROR")
+        description=data["description"].strip()
+        if len(description)<20: raise ValueError("VALIDATION_ERROR")
+        x.description=description
+    if "category" in data:
+        if not isinstance(data["category"], str) or not data["category"].strip(): raise ValueError("VALIDATION_ERROR")
+        x.category=data["category"].strip()
     db.session.add(AuditLog(actor_id=u.id,action="campaign.updated",resource_type="campaign",resource_id=x.id)); db.session.commit(); return ok(serialize_campaign(x))
 
 @api.post("/campaigns/<campaign_id>/submit")
