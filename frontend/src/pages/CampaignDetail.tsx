@@ -11,6 +11,8 @@ export function CampaignDetail() {
   const { client } = useSession();
   const campaign = useResource(() => client.getCampaign(id), [client, id]);
   const funds = useResource(() => client.campaignFunds(id), [client, id]);
+  const orgId = campaign.data?.organization_id ?? "";
+  const organization = useResource(() => (orgId ? client.getOrganization(orgId) : Promise.resolve(null)), [client, orgId]);
 
   if (campaign.loading) return <div className="container section"><Loading label="Loading campaign" /></div>;
   if (campaign.error || !campaign.data) return <div className="container section"><ErrorNotice error={campaign.error} onRetry={campaign.reload} /></div>;
@@ -54,6 +56,15 @@ export function CampaignDetail() {
             <div style={{ whiteSpace: "pre-wrap" }}>{c.description}</div>
             <dl className="dl" style={{ marginTop: "1.25rem" }}>
               <dt>Goal</dt><dd><Money amount={c.goal.amount} currency={c.goal.currency} /></dd>
+              {organization.data && (
+                <>
+                  <dt>Organization</dt>
+                  <dd>
+                    <Link to={`/organizations/${organization.data.id}`}>{organization.data.display_name}</Link>
+                    {" · "}{organization.data.verification_status === "verified" ? "Verified organization" : "Organization not verified"}
+                  </dd>
+                </>
+              )}
               <dt>Review</dt><dd>{c.status === "published" ? "Approved by a FundBridge reviewer" : presentCampaign(c).label}</dd>
             </dl>
           </section>

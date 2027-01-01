@@ -49,8 +49,8 @@ Generate secrets with `python3 -c "import secrets; print(secrets.token_urlsafe(3
 |---|---|---|
 | `FLASK_ENV=production` | prod | Refuses to start without `SECRET_KEY` / `JWT_SECRET_KEY`; blocks demo seeding |
 | `SECRET_KEY`, `JWT_SECRET_KEY` | yes | Flask secret, JWT signing key (at least 32 bytes). Access tokens expire after 15 minutes; there is no refresh endpoint, so clients re-login on `TOKEN_EXPIRED`. |
-| `DATABASE_URL` | yes | `postgresql+psycopg://user:pass@host:5432/fundbridge` |
-| `FRONTEND_ORIGIN` | yes | The only origin allowed by CORS |
+| `FRONTEND_ORIGIN` | yes | One browser origin allowed by CORS. `FRONTEND_ORIGINS` may instead be a comma-separated list; when it is set, it replaces `FRONTEND_ORIGIN`. |
+| `DATABASE_URL` | yes in production | `postgresql+psycopg://user:pass@host:5432/fundbridge`. `postgres://` and `postgresql://` are rewritten to the psycopg driver. Production (`FLASK_ENV=production` or `FUNDBRIDGE_ENV=production`) refuses to start without this PostgreSQL URL. There is no production SQLite fallback. |
 | `PAYPAL_CLIENT_ID`, `PAYPAL_CLIENT_SECRET`, `PAYPAL_WEBHOOK_ID`, `PAYPAL_BASE_URL` | for donations | Without the client ID, donation orders return `PAYMENT_PROVIDER_UNCONFIGURED` |
 | `PAYOUT_PROVIDER` | no | `simulator` (only option today) |
 | `MESSAGING_CALLBACK_TOKEN` | for SMS/USSD | Shared secret on gateway callbacks; callbacks return 503 without it |
@@ -79,9 +79,29 @@ Configuration, the model decision and how to verify with a real key: [`docs/inte
 ```bash
 pip install -r backend/requirements-deploy.txt                  # requirements.txt + gunicorn
 cd backend
-flask --app run:app db upgrade                                  # every deploy; Alembic head: e4a6c8d9f012
+flask --app run:app db upgrade                                  # every deploy; Alembic head: f1b8c0d2e345
 gunicorn -w 1 --threads 8 -b 0.0.0.0:$PORT run:app              # start command
 ```
+
+`GET /health` runs `SELECT 1` and returns `data.status=ok` and `data.database=up`. A database outage fails this check instead of reporting a healthy process.
+
+### Frontend on Vercel
+
+The SPA is a Vite React app. Deep links such as `/register`, `/signin`, `/campaigns`, `/campaigns/{id}`, `/organizations` and `/system` must serve `index.html`. [vercel.json](../vercel.json) at the repository root does that, and installs and builds `frontend/`. [frontend/vercel.json](../frontend/vercel.json) repeats the rewrite for a project whose root directory is `frontend`.
+
+Set the Vercel project's root directory to the **repository root**, not `frontend`. The typed client imports `contracts/fundbridge-client.ts` from outside `frontend/`. A frontend-only upload cannot see that file and the build fails. Do not copy `contracts/` into `frontend/` to work around it.
+
+The January 2027 production deployment (`https://fundbridge-eta.vercel.app`) still 404s those routes and has no Flask API. Do not replace that deployment until the founder approves. On the approved deploy, set `VITE_API_BASE_URL` to the Flask origin (no trailing slash). The browser then calls the API directly. Same-origin `/api` proxying exists only for `vite dev` and `vite preview`.
+
+### Backend host
+
+No backend host or PostgreSQL instance is provisioned in this repository. Deploy the Flask app from `backend/` with the gunicorn command above, run `flask --app run:app db upgrade` before serving traffic, and point `DATABASE_URL` at PostgreSQL. Roll back by redeploying the previous release and, if the new migration must be undone, `flask --app run:app db downgrade e4a6c8d9f012` (the revision before organizations). Downgrade drops organization tables and `campaign.organization_id`; do not do that once real organization rows exist.
+
+Demo data remains `flask --app run:app fundbridge-demo seed`. It still creates no donations, ledger entries or payouts, and it refuses `FLASK_ENV=production`.
+
+## Organizations
+
+Organizations are rows in `organization`, not user accounts. `organization_membership` is the authority for who may act. One person may belong to many organizations. Campaigns keep `creator_id` as the acting person and may set optional `organization_id`. Creating an organization campaign requires platform role `creator` or `admin` and organization role `owner`, `admin` or `campaign_manager`. A reviewer who is a member cannot verify that organization or approve its campaigns (`SELF_REVIEW_FORBIDDEN`).
 
 - **PostgreSQL, not SQLite.** Payout reservations rely on `SELECT … FOR UPDATE`. On PostgreSQL 16, 8 concurrent payout requests produced exactly one reservation.
 - **One worker process.** Rate limits and the simulated SMS outbox are in memory, per process. Use threads, not workers. Several workers or instances need a shared store (for example Redis) for the limiter.

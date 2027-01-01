@@ -12,6 +12,7 @@ const ROLE_LABEL: Record<Role, string> = {
 
 const LINKS: { to: string; label: string; roles?: Role[] }[] = [
   { to: "/campaigns", label: "Campaigns" },
+  { to: "/organizations", label: "Organizations" },
   { to: "/creator", label: "My campaigns", roles: ["creator", "admin"] },
   { to: "/beneficiary", label: "My funds", roles: ["beneficiary"] },
   { to: "/review", label: "Review desk", roles: ["reviewer", "admin"] },

@@ -50,6 +50,8 @@ export type VerificationStatus = "unverified" | "verified" | "reverification_req
 export interface Campaign {
   id: string; title: string; slug: string; description: string; category: string;
   goal: Money; status: CampaignStatus; review_status: string;
+  /** Set when an organization owns the campaign. Absent only on older responses. */
+  organization_id?: string | null;
 }
 /** GET /campaigns/{id}: public fields plus ledger-backed raised; beneficiary_id only for the creator and staff */
 export interface CampaignDetail extends Campaign { raised: Money; beneficiary_id?: string }
@@ -61,6 +63,21 @@ export interface PageMeta { page: number; page_size: number; total: number }
 export interface CampaignInput {
   beneficiary_id: string; title: string; slug: string; description: string; category: string;
   goal_amount: string; goal_currency: string;
+  /** Omit for a campaign organized by the signed-in person rather than an organization. */
+  organization_id?: string;
+}
+export type OrganizationRole = "owner" | "admin" | "campaign_manager" | "member";
+export interface Organization {
+  id: string; legal_name: string; display_name: string; slug: string; description: string;
+  country_code: string; verification_status: VerificationStatus | "unverified" | "verified" | "rejected";
+  rejection_reason?: string | null;
+  membership?: { role: OrganizationRole; status: string };
+}
+export interface OrganizationInput {
+  legal_name: string; display_name: string; slug: string; description?: string; country_code: string;
+}
+export interface OrganizationMember {
+  user_id: string; email: string | null; role: OrganizationRole; status: string;
 }
 export interface CampaignFunds {
   campaign_id: string; goal: Money; visibility: "public" | "full"; source: "ledger"; as_of: string;
@@ -251,6 +268,17 @@ export class FundBridgeClient {
   campaignFunds(id: string) { return this.data<CampaignFunds>("GET", `/api/v1/campaigns/${encodeURIComponent(id)}/funds`); }
   myCampaigns() { return this.data<Campaign[]>("GET", "/api/v1/me/campaigns"); }
   createCampaign(input: CampaignInput) { return this.data<Campaign>("POST", "/api/v1/campaigns", { body: input }); }
+  myOrganizations() { return this.data<Organization[]>("GET", "/api/v1/organizations/me"); }
+  getOrganization(id: string) { return this.data<Organization>("GET", `/api/v1/organizations/${encodeURIComponent(id)}`); }
+  createOrganization(input: OrganizationInput) { return this.data<Organization>("POST", "/api/v1/organizations", { body: input }); }
+  organizationMembers(id: string) { return this.data<OrganizationMember[]>("GET", `/api/v1/organizations/${encodeURIComponent(id)}/members`); }
+  addOrganizationMember(id: string, input: { email: string; role: OrganizationRole }) {
+    return this.data<{ user_id: string; role: OrganizationRole; status: string }>("POST", `/api/v1/organizations/${encodeURIComponent(id)}/members`, { body: input });
+  }
+  organizationCampaigns(id: string) { return this.data<Campaign[]>("GET", `/api/v1/organizations/${encodeURIComponent(id)}/campaigns`); }
+  reviewOrganization(id: string, decision: "verify" | "reject", reason?: string) {
+    return this.data<Organization>("POST", `/api/v1/organizations/${encodeURIComponent(id)}/verification`, { body: { decision, reason } });
+  }
   updateCampaign(id: string, changes: Partial<Pick<Campaign, "title" | "description" | "category">>) { return this.data<Campaign>("PATCH", `/api/v1/campaigns/${encodeURIComponent(id)}`, { body: changes }); }
   submitCampaign(id: string) { return this.data<Campaign>("POST", `/api/v1/campaigns/${encodeURIComponent(id)}/submit`); }
   reviewCampaign(id: string, decision: "approve" | "reject") { return this.data<Campaign>("POST", `/api/v1/campaigns/${encodeURIComponent(id)}/review`, { body: { decision } }); }
