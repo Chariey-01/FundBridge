@@ -1,4 +1,5 @@
 import os
+from datetime import timedelta
 
 
 def database_url_from_env():
@@ -19,6 +20,7 @@ def frontend_origins_from_env():
 class Config:
     SECRET_KEY = os.environ.get("SECRET_KEY")
     JWT_SECRET_KEY = os.environ.get("JWT_SECRET_KEY")
+    JWT_ACCESS_TOKEN_EXPIRES = timedelta(minutes=15)
     # Local development may use SQLite. Production never falls back to it: validate() refuses to boot.
     SQLALCHEMY_DATABASE_URI = database_url_from_env() or "sqlite:///fundbridge.db"
     SQLALCHEMY_TRACK_MODIFICATIONS = False
@@ -39,8 +41,14 @@ class Config:
         hosted = production or os.environ.get("VERCEL") == "1"
         if not hosted:
             return
-        if not os.environ.get("SECRET_KEY") or not os.environ.get("JWT_SECRET_KEY"):
+        secret = os.environ.get("SECRET_KEY") or ""
+        jwt_secret = os.environ.get("JWT_SECRET_KEY") or ""
+        if not secret or not jwt_secret:
             raise RuntimeError("SECRET_KEY and JWT_SECRET_KEY are required in production or on Vercel")
+        if len(secret) < 32 or len(jwt_secret) < 32:
+            raise RuntimeError("SECRET_KEY and JWT_SECRET_KEY must be at least 32 characters in production or on Vercel")
+        if not frontend_origins_from_env():
+            raise RuntimeError("FRONTEND_ORIGIN or FRONTEND_ORIGINS is required in production or on Vercel")
         url = os.environ.get("DATABASE_URL") or ""
         if not url.startswith("postgres"):
             raise RuntimeError("DATABASE_URL must be a PostgreSQL URL in production or on Vercel; SQLite is not allowed")

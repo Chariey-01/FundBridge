@@ -1,4 +1,5 @@
 import logging
+import os
 from flask import Flask, jsonify
 from flask_cors import CORS
 from sqlalchemy import text
@@ -33,6 +34,10 @@ def create_app(config_override=None):
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
         response.headers["X-Frame-Options"] = "DENY"
+        response.headers["Content-Security-Policy"] = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'"
+        response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+        if os.environ.get("FLASK_ENV") == "production" or os.environ.get("FUNDBRIDGE_ENV") == "production":
+            response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
         return response
     @app.errorhandler(ValueError)
     def value_error(err): return jsonify(error={"code": str(err), "message": "The request could not be completed.", "details": {}}), 400

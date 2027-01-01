@@ -165,8 +165,9 @@ def test_org_member_cannot_review_that_organizations_campaign(app, client):
 
 def test_production_refuses_sqlite_and_rewrites_postgres_urls(monkeypatch):
     monkeypatch.setenv("FLASK_ENV", "production")
-    monkeypatch.setenv("SECRET_KEY", "secret")
-    monkeypatch.setenv("JWT_SECRET_KEY", "jwt-secret")
+    monkeypatch.setenv("SECRET_KEY", "s" * 32)
+    monkeypatch.setenv("JWT_SECRET_KEY", "j" * 32)
+    monkeypatch.setenv("FRONTEND_ORIGIN", "https://fundbridge.example")
     monkeypatch.delenv("DATABASE_URL", raising=False)
     try:
         Config.validate()
@@ -194,6 +195,7 @@ def test_health_reports_database_and_security_headers(client):
     assert response.json["data"] == {"status": "ok", "database": "up"}
     assert response.headers["X-Content-Type-Options"] == "nosniff"
     assert response.headers["X-Frame-Options"] == "DENY"
+    assert "frame-ancestors 'none'" in response.headers["Content-Security-Policy"]
 
 
 def _submitted_org_campaign(app, client, slug):
@@ -407,8 +409,9 @@ def test_member_assignment_is_rate_limited():
 
 def test_vercel_refuses_sqlite(monkeypatch):
     monkeypatch.setenv("VERCEL", "1")
-    monkeypatch.setenv("SECRET_KEY", "secret")
-    monkeypatch.setenv("JWT_SECRET_KEY", "jwt-secret")
+    monkeypatch.setenv("SECRET_KEY", "s" * 32)
+    monkeypatch.setenv("JWT_SECRET_KEY", "j" * 32)
+    monkeypatch.setenv("FRONTEND_ORIGIN", "https://fundbridge.example")
     monkeypatch.delenv("DATABASE_URL", raising=False)
     monkeypatch.delenv("FLASK_ENV", raising=False)
     try:

@@ -10,7 +10,7 @@ on:
   # starts would block the merge.
   pull_request:
   push:
-    branches: [main, feat/backend-core]
+    branches: [main, recovery/2027-portfolio]
   workflow_dispatch:
 
 permissions:

@@ -70,10 +70,9 @@ The server enforces every rule again. Role checks in the UI only decide what is 
 - The destination after sign-in must be a same-site path. Paths containing `//`, backslashes or control
   characters are refused (`src/lib/roleHome.ts`).
 - The access token is kept in `sessionStorage`, so it is gone when the tab closes, and expires after 15
-  minutes. The hosting platform should send a Content-Security-Policy header; none is configured here.
-- `npm audit --omit=dev` reports no runtime vulnerabilities. One moderate advisory remains in the
-  development toolchain: `minimatch`, used by typescript-eslint, which has no fixed release yet. It
-  affects only the linter's handling of untrusted glob patterns.
+  minutes. The repository-root `vercel.json` sends a Content-Security-Policy and related headers for the SPA.
+- `npm audit --omit=dev` reports no runtime vulnerabilities. Development-only advisories remain in
+  `minimatch` (typescript-eslint) and `parse5` (jsdom). Fixes currently require breaking toolchain upgrades.
 
 ## Continuous integration
 
