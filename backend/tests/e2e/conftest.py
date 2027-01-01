@@ -103,9 +103,12 @@ def _start_stack(tmp: Path, db_url: str, extra_env: dict | None = None):
     openai_key = "sk-e2e-" + secrets.token_hex(8)
     openai = OpenAIDouble(openai_key).start()
     port = _free_port()
+    # Production refuses SQLite. Keep the gunicorn harness on PostgreSQL in production
+    # mode; the SQLite fallback is a local stand-in and must boot as development.
+    production = str(db_url).startswith("postgres")
     env = {
         **{k: v for k, v in os.environ.items() if k in ("PATH", "HOME", "LANG", "SYSTEMROOT")},
-        "FLASK_ENV": "production",
+        "FLASK_ENV": "production" if production else "development",
         "SECRET_KEY": secrets.token_hex(32),
         "JWT_SECRET_KEY": secrets.token_hex(32),
         "DATABASE_URL": db_url,
@@ -188,7 +191,11 @@ def live(tmp_path_factory):
 
 @pytest.fixture(scope="module")
 def live_at(tmp_path_factory):
-    """A second stack whose SMS go to an Africa's Talking double over HTTP (SQLite; the gateway path is the subject)."""
+    """A second stack whose SMS go to an Africa's Talking double over HTTP.
+
+    Uses a separate SQLite file so this fixture cannot drop the session-scoped
+    PostgreSQL schema used by ``live``. The gateway path is the subject.
+    """
     tmp = tmp_path_factory.mktemp("e2e_at")
     at = AfricasTalkingDouble("sandbox", "at-e2e-" + secrets.token_hex(8)).start()
     harness, stop = _start_stack(tmp, f"sqlite:///{tmp / 'e2e_at.db'}", {
