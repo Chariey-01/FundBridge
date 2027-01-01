@@ -5,8 +5,11 @@
   numbers reach the logs.
 - ``POST /auth/login``: per-IP attempt limit, plus a per-account failed-attempt limit that only
   counts 401 responses and resets on success. ``POST /auth/register`` and ``POST /donations/orders``
-  have per-IP limits. Limits are in-process (see ``SlidingWindowRateLimiter``); with several workers
-  each keeps its own window, so a multi-instance deployment needs a shared store.
+  have per-IP limits. ``POST /organizations`` and ``POST /organizations/{id}/members`` are limited
+  per authenticated account (per IP when the token is missing or invalid). Member assignment is
+  limited because it looks up whether an email has an account. Limits are in-process (see
+  ``SlidingWindowRateLimiter``); with several workers each keeps its own window, so a multi-instance
+  deployment needs a shared store.
 - Payment/payout provider HTTP failures become ``PROVIDER_REQUEST_REJECTED`` (502) or
   ``PROVIDER_UNAVAILABLE`` (503) envelopes instead of Flask's HTML 500. The database session is
   rolled back, so no partial donation or payout row is written by this request. The messages never
@@ -30,6 +33,8 @@ from collections import deque
 
 import requests
 from flask import Flask, g, request
+from flask_jwt_extended import get_jwt_identity, verify_jwt_in_request
+from flask_jwt_extended.exceptions import JWTExtendedException
 from werkzeug.exceptions import HTTPException
 
 from app.extensions import db
@@ -39,10 +44,30 @@ from .http_envelope import error
 
 log = logging.getLogger("fundbridge.http")
 _REQUEST_ID = re.compile(r"[A-Za-z0-9._-]{8,64}")
+_WERKZEUG_REQUEST_QUERY = re.compile(r"(\b(?:GET|POST|PUT|PATCH|DELETE|OPTIONS|HEAD)\s+\S+)\?\S+(\s+HTTP/)")
 
 LOGIN = "/api/v1/auth/login"
 REGISTER = "/api/v1/auth/register"
 DONATION_ORDER = "/api/v1/donations/orders"
+ORG_CREATE = "/api/v1/organizations"
+_MEMBER_ASSIGN = re.compile(r"^/api/v1/organizations/[^/]+/members$")
+
+
+class _WerkzeugQueryRedactor(logging.Filter):
+    """Keep query strings (which can carry callback tokens or PII) out of access logs."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        rendered = record.getMessage()
+        redacted = _WERKZEUG_REQUEST_QUERY.sub(r"\1?[REDACTED]\2", rendered)
+        if redacted != rendered:
+            record.msg, record.args = redacted, ()
+        return True
+
+
+def _install_werkzeug_query_redactor() -> None:
+    logger = logging.getLogger("werkzeug")
+    if not any(isinstance(item, _WerkzeugQueryRedactor) for item in logger.filters):
+        logger.addFilter(_WerkzeugQueryRedactor())
 
 
 class FailureWindow:
@@ -93,6 +118,19 @@ def _rate_limited(retry_after: int):
                  {"retry_after_seconds": retry_after}, headers={"Retry-After": str(retry_after)})
 
 
+def _actor_bucket() -> str:
+    """Rate-limit key. A valid caller is limited per account; everyone else per IP."""
+    identity = None
+    try:
+        verify_jwt_in_request(optional=True)
+        identity = get_jwt_identity()
+    except JWTExtendedException:
+        identity = None
+    if identity:
+        return f"user:{identity}"
+    return f"ip:{request.remote_addr or 'unknown'}"
+
+
 def _login_identity() -> str:
     body = request.get_json(silent=True)
     if not isinstance(body, dict):
@@ -102,12 +140,17 @@ def _login_identity() -> str:
 
 
 def init_hardening(app: Flask) -> None:
+    _install_werkzeug_query_redactor()
     enabled = str(app.config.get("RATE_LIMITS_ENABLED", "true")).lower() != "false"
     login_ip = SlidingWindowRateLimiter(_int(app, "AUTH_LOGIN_LIMIT_PER_IP_PER_MINUTE", 30), 60)
     login_failures = FailureWindow(_int(app, "AUTH_LOGIN_FAILURES_PER_ACCOUNT", 5),
                                    _int(app, "AUTH_LOGIN_FAILURE_WINDOW_SECONDS", 900))
     register_ip = SlidingWindowRateLimiter(_int(app, "AUTH_REGISTER_LIMIT_PER_IP_PER_10_MINUTES", 20), 600)
     orders_ip = SlidingWindowRateLimiter(_int(app, "DONATION_ORDER_LIMIT_PER_IP_PER_MINUTE", 30), 60)
+    # Organization creation is cheap to spam. Member assignment looks up accounts by email,
+    # so its limit also slows address enumeration. Both are per account, in-process.
+    org_create = SlidingWindowRateLimiter(_int(app, "ORG_CREATE_LIMIT_PER_ACTOR_PER_HOUR", 10), 3600)
+    org_members = SlidingWindowRateLimiter(_int(app, "ORG_MEMBER_ASSIGN_LIMIT_PER_ACTOR_PER_HOUR", 30), 3600)
     app.extensions["fundbridge.login_failures"] = login_failures
 
     @app.before_request
@@ -132,6 +175,14 @@ def init_hardening(app: Flask) -> None:
                 return _rate_limited(decision.retry_after_seconds)
         elif request.path == DONATION_ORDER:
             decision = orders_ip.hit(f"orders-ip:{ip}")
+            if not decision.allowed:
+                return _rate_limited(decision.retry_after_seconds)
+        elif request.path == ORG_CREATE:
+            decision = org_create.hit(f"org-create:{_actor_bucket()}")
+            if not decision.allowed:
+                return _rate_limited(decision.retry_after_seconds)
+        elif _MEMBER_ASSIGN.fullmatch(request.path):
+            decision = org_members.hit(f"org-members:{_actor_bucket()}")
             if not decision.allowed:
                 return _rate_limited(decision.retry_after_seconds)
         return None

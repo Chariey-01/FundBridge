@@ -24,7 +24,7 @@ def create_admin(email: str, password: str, promote_existing: bool) -> None:
     from app.extensions import db
     from app.models.core import AuditLog, Role, User
 
-    email = email.strip()
+    email = email.strip().lower()
     if "@" not in email:
         raise click.ClickException("Provide a valid email address.")
     if len(password) < 12:

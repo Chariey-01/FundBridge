@@ -100,13 +100,15 @@ def _start_stack(tmp: Path, db_url: str, extra_env: dict | None = None):
     if db_url.startswith("postgresql"):
         _reset_postgres(db_url)
     paypal = PayPalDouble("e2e-paypal-client", "e2e-paypal-secret", "WH-E2E-0001").start()
-    paypal.assume_representation = True  # C-4b accommodation; see PayPalDouble and COORDINATION.md
     openai_key = "sk-e2e-" + secrets.token_hex(8)
     openai = OpenAIDouble(openai_key).start()
     port = _free_port()
+    # Production refuses SQLite. Keep the gunicorn harness on PostgreSQL in production
+    # mode; the SQLite fallback is a local stand-in and must boot as development.
+    production = str(db_url).startswith("postgres")
     env = {
         **{k: v for k, v in os.environ.items() if k in ("PATH", "HOME", "LANG", "SYSTEMROOT")},
-        "FLASK_ENV": "production",
+        "FLASK_ENV": "production" if production else "development",
         "SECRET_KEY": secrets.token_hex(32),
         "JWT_SECRET_KEY": secrets.token_hex(32),
         "DATABASE_URL": db_url,
@@ -147,19 +149,25 @@ def _start_stack(tmp: Path, db_url: str, extra_env: dict | None = None):
         cmd = flask + ["run", "--port", str(port), "--with-threads"]
     server = subprocess.Popen(cmd, cwd=BACKEND, env=env, stdout=log_file, stderr=subprocess.STDOUT)
     base = f"http://127.0.0.1:{port}"
-    deadline = time.time() + 30
-    while time.time() < deadline:
-        try:
-            if requests.get(base + "/health", timeout=5).status_code == 200:
-                break
-        except requests.RequestException:  # not listening yet, or the worker is still importing the app
-            time.sleep(0.3)
-    else:
+    try:  # never leave an orphaned server behind if startup fails
+        deadline = time.time() + 30
+        while time.time() < deadline:
+            try:
+                if requests.get(base + "/health", timeout=5).status_code == 200:
+                    break
+            except requests.RequestException:  # not listening yet, or the worker is still importing the app
+                time.sleep(0.3)
+        else:
+            raise RuntimeError("API server did not start:\n" + log_path.read_text())
+        harness = Live(base=base, env=env, paypal=paypal, openai=openai, log_path=log_path)
+        harness.admin_token = harness.login(ADMIN_EMAIL)
+    except BaseException:
         server.terminate()
-        raise RuntimeError("API server did not start:\n" + log_path.read_text())
-
-    harness = Live(base=base, env=env, paypal=paypal, openai=openai, log_path=log_path)
-    harness.admin_token = harness.login(ADMIN_EMAIL)
+        server.wait(timeout=10)
+        log_file.close()
+        paypal.stop()
+        openai.stop()
+        raise
 
     def stop():
         server.terminate()
@@ -183,7 +191,11 @@ def live(tmp_path_factory):
 
 @pytest.fixture(scope="module")
 def live_at(tmp_path_factory):
-    """A second stack whose SMS go to an Africa's Talking double over HTTP (SQLite; the gateway path is the subject)."""
+    """A second stack whose SMS go to an Africa's Talking double over HTTP.
+
+    Uses a separate SQLite file so this fixture cannot drop the session-scoped
+    PostgreSQL schema used by ``live``. The gateway path is the subject.
+    """
     tmp = tmp_path_factory.mktemp("e2e_at")
     at = AfricasTalkingDouble("sandbox", "at-e2e-" + secrets.token_hex(8)).start()
     harness, stop = _start_stack(tmp, f"sqlite:///{tmp / 'e2e_at.db'}", {
