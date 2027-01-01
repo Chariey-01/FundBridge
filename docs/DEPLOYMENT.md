@@ -79,7 +79,7 @@ Configuration, the model decision and how to verify with a real key: [`docs/inte
 ```bash
 pip install -r backend/requirements-deploy.txt                  # requirements.txt + gunicorn
 cd backend
-flask --app run:app db upgrade                                  # every deploy; Alembic head: f1b8c0d2e345
+flask --app run:app db upgrade                                  # every deploy; Alembic head: c8d4e2a1b907
 gunicorn -w 1 --threads 8 -b 0.0.0.0:$PORT run:app              # start command
 ```
 
@@ -102,6 +102,26 @@ Demo data remains `flask --app run:app fundbridge-demo seed`. It still creates n
 ## Organizations
 
 Organizations are rows in `organization`, not user accounts. `organization_membership` is the authority for who may act. One person may belong to many organizations. Campaigns keep `creator_id` as the acting person and may set optional `organization_id`. Creating an organization campaign requires platform role `creator` or `admin` and organization role `owner`, `admin` or `campaign_manager`. A reviewer who is a member cannot verify that organization or approve its campaigns (`SELF_REVIEW_FORBIDDEN`).
+
+### Publication policy
+
+There is no approved exception. A campaign with `organization_id` set may be drafted and submitted while the organization is `unverified`. It becomes public only when a reviewer approves it and `verification_status` is exactly `verified`. `unverified` and `rejected` both return `400 ORGANIZATION_NOT_VERIFIED` and leave a not-yet-published campaign `submitted`.
+
+Public publication is checked again on every public read and on every new donation. `GET /campaigns`, anonymous or non-privileged `GET /campaigns/{id}`, `GET /campaigns/{id}/funds`, `GET /organizations/{id}/campaigns`, AI campaign search and `POST /donations/orders` all require the organization to be `verified` at that moment. If a reviewer later rejects the organization, those campaigns leave the public site and stop accepting donations (`CAMPAIGN_NOT_AVAILABLE`). The campaign row is not rewritten and existing ledger entries are not reversed, so an earlier approval and any money already captured stay auditable. That is not permission to leave the campaign public. Payout of funds already captured is unchanged. Verifying the organization again makes a previously approved campaign public without a second campaign review, because the blocker was the organization status. Individual campaigns (`organization_id` null) are unchanged.
+
+### Privacy
+
+`rejection_reason` is the public explanation and is part of the organization profile. `internal_review_note` is stored separately and is returned only to a platform reviewer or admin who is not a member of that organization. Members, including owners, do not receive it.
+
+`GET /organizations/{id}/members` returns `email` only to organization owners and admins. Campaign managers receive `user_id`, `role` and `status`. Ordinary members receive `role` and `status` only.
+
+### Rate limits
+
+`POST /api/v1/organizations` is limited per account (`ORG_CREATE_LIMIT_PER_ACTOR_PER_HOUR`, default 10). `POST /api/v1/organizations/{id}/members` is limited per account (`ORG_MEMBER_ASSIGN_LIMIT_PER_ACTOR_PER_HOUR`, default 30) because each attempt looks up whether an email has an account. Missing or invalid tokens are limited per IP. These windows are in-memory, same as the other limits.
+
+### Vercel backend project
+
+The separate Vercel project `backend` (root directory `backend`) failed preview `dpl_9wGHQ2jw6vPmLTQu3N6Puj4b5Wy3` with `FLASK_ENTRYPOINT_NOT_FOUND`. `backend/pyproject.toml` names `run:app`. That only lets the builder import the Flask app. The build does not run migrations, and `VERCEL=1` refuses to boot without `SECRET_KEY`, `JWT_SECRET_KEY` and a `postgres` `DATABASE_URL`. Do not treat a later green build as a working API until those are set and `flask db upgrade` has been run against that database. The frontend preview is a different project and does not prove this.
 
 - **PostgreSQL, not SQLite.** Payout reservations rely on `SELECT … FOR UPDATE`. On PostgreSQL 16, 8 concurrent payout requests produced exactly one reservation.
 - **One worker process.** Rate limits and the simulated SMS outbox are in memory, per process. Use threads, not workers. Several workers or instances need a shared store (for example Redis) for the limiter.

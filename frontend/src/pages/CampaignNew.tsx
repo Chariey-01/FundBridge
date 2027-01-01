@@ -74,7 +74,7 @@ export function CampaignNew() {
         <Field label="Beneficiary reference" htmlFor="beneficiary" help="The agent who onboarded the beneficiary gives you this reference. Creators cannot look up beneficiaries." error={show("beneficiaryId")}>
           <input id="beneficiary" className="input mono" value={v.beneficiaryId} autoComplete="off" spellCheck={false} aria-invalid={!!show("beneficiaryId")} onChange={(e) => set("beneficiaryId")(e.target.value)} />
         </Field>
-        <Field label="Organization" htmlFor="organization" help="Optional. Leave this as yourself if you are organizing the campaign personally.">
+        <Field label="Organization" htmlFor="organization" help="Optional. Leave this as yourself if you are organizing the campaign personally. An organization campaign cannot be published, and does not stay public, unless that organization is verified.">
           <select id="organization" className="select" value={v.organizationId} onChange={(e) => set("organizationId")(e.target.value)}>
             <option value="">Myself, not an organization</option>
             {manageable.map((org) => <option key={org.id} value={org.id}>{org.display_name}</option>)}

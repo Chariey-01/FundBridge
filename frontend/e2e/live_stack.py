@@ -66,10 +66,13 @@ def main() -> int:
     db_url = os.environ.get("E2E_DATABASE_URL") or f"sqlite:///{tmp / 'e2e.db'}"
     if db_url.startswith("postgresql"):
         reset_postgres(db_url)
+    # Production refuses SQLite. The sqlite fallback is a local UI harness only.
+    # CI sets E2E_DATABASE_URL to PostgreSQL and therefore boots with FLASK_ENV=production.
+    production = db_url.startswith("postgresql")
     paypal = start_paypal_double()
     env = {
         **{k: v for k, v in os.environ.items() if k in ("PATH", "HOME", "LANG", "SYSTEMROOT")},
-        "FLASK_ENV": "production",
+        "FLASK_ENV": "production" if production else "development",
         "SECRET_KEY": secrets.token_hex(32),
         "JWT_SECRET_KEY": secrets.token_hex(32),
         "DATABASE_URL": db_url,
@@ -89,6 +92,8 @@ def main() -> int:
         "AUTH_LOGIN_LIMIT_PER_IP_PER_MINUTE": "1000",
         "AUTH_REGISTER_LIMIT_PER_IP_PER_10_MINUTES": "1000",
         "DONATION_ORDER_LIMIT_PER_IP_PER_MINUTE": "1000",
+        "ORG_CREATE_LIMIT_PER_ACTOR_PER_HOUR": "1000",
+        "ORG_MEMBER_ASSIGN_LIMIT_PER_ACTOR_PER_HOUR": "1000",
         "PYTHONUNBUFFERED": "1",
     }
     flask = [sys.executable, "-m", "flask", "--app", "run:app"]

@@ -48,7 +48,12 @@ def optional_user():
     return user
 
 
-def serialize_organization(org, *, membership=None):
+def serialize_organization(org, *, membership=None, include_internal=False):
+    """Public profile. `rejection_reason` is the explanation meant to be shown.
+
+    `internal_review_note` is omitted unless the caller is a platform reviewer or
+    admin who is not a member of this organization.
+    """
     data = {
         "id": org.id,
         "legal_name": org.legal_name,
@@ -61,7 +66,41 @@ def serialize_organization(org, *, membership=None):
     }
     if membership is not None:
         data["membership"] = {"role": membership.role, "status": membership.status}
+    if include_internal:
+        data["internal_review_note"] = org.internal_review_note
     return data
+
+
+def can_see_internal_note(actor, membership):
+    return actor is not None and membership is None and actor.role in (Role.reviewer, Role.admin)
+
+
+def require_verified_for_publication(organization_id):
+    """Organization campaigns may be drafted and submitted while unverified.
+
+    They must not become public unless the organization is exactly `verified`.
+    Unverified and rejected are both refused. There is no publication exception.
+    Campaigns with no organization are unchanged.
+    """
+    if not organization_id:
+        return
+    org = db.session.get(Organization, organization_id)
+    if org is None or org.verification_status != "verified":
+        raise ValueError("ORGANIZATION_NOT_VERIFIED")
+
+
+def _bounded_text(value, limit):
+    if value is None or value == "":
+        return None
+    if not isinstance(value, str):
+        raise ValueError("VALIDATION_ERROR")
+    text = value.strip()
+    if not text:
+        return None
+    if len(text) > limit:
+        raise ValueError("VALIDATION_ERROR")
+    return text
+
 
 
 def register(api, ok):
@@ -110,23 +149,34 @@ def register(api, ok):
         org = Organization.query.get_or_404(org_id)
         actor = optional_user()
         membership = active_membership(org.id, actor.id) if actor else None
-        return ok(serialize_organization(org, membership=membership))
+        return ok(serialize_organization(
+            org, membership=membership, include_internal=can_see_internal_note(actor, membership),
+        ))
 
     @api.get("/organizations/<org_id>/members")
     def list_members(org_id):
         user = current_user()
         Organization.query.get_or_404(org_id)
-        require_org_role(org_id, user.id, CAMPAIGN_ROLES | {"member"})
+        viewer = require_org_role(org_id, user.id, CAMPAIGN_ROLES | {"member"})
+        include_email = viewer.role in MEMBER_ADMIN_ROLES
+        # Ordinary members do not receive account identifiers. Campaign managers
+        # still need user ids to coordinate work, but not email addresses.
+        include_user_id = include_email or viewer.role == OrganizationRole.campaign_manager.value
         rows = (
             db.session.query(OrganizationMembership, User)
             .join(User, User.id == OrganizationMembership.user_id)
             .filter(OrganizationMembership.organization_id == org_id, OrganizationMembership.status == "active")
             .all()
         )
-        return ok([
-            {"user_id": member.user_id, "email": account.email, "role": member.role, "status": member.status}
-            for member, account in rows
-        ])
+        roster = []
+        for member, account in rows:
+            item = {"role": member.role, "status": member.status}
+            if include_user_id:
+                item["user_id"] = member.user_id
+            if include_email:
+                item["email"] = account.email
+            roster.append(item)
+        return ok(roster)
 
     @api.post("/organizations/<org_id>/members")
     def add_member(org_id):
@@ -179,16 +229,18 @@ def register(api, ok):
         if decision == "verify":
             org.verification_status = "verified"
             org.rejection_reason = None
+            org.internal_review_note = _bounded_text(data.get("internal_note"), 2000)
         elif decision == "reject":
-            reason = data.get("reason")
-            if not isinstance(reason, str) or len(reason.strip()) < 3:
+            reason = _bounded_text(data.get("reason"), 500)
+            if reason is None or len(reason) < 3:
                 raise ValueError("VALIDATION_ERROR")
             org.verification_status = "rejected"
-            org.rejection_reason = reason.strip()[:500]
+            org.rejection_reason = reason
+            org.internal_review_note = _bounded_text(data.get("internal_note"), 2000)
         else:
             raise ValueError("VALIDATION_ERROR")
         db.session.add(AuditLog(
             actor_id=g.current_user.id, action=f"organization.review_{decision}", resource_type="organization", resource_id=org.id,
         ))
         db.session.commit()
-        return ok(serialize_organization(org))
+        return ok(serialize_organization(org, include_internal=True))

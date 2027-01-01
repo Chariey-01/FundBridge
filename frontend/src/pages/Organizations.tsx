@@ -87,6 +87,7 @@ export function OrganizationDetail() {
   const [email, setEmail] = useState("");
   const [role, setRole] = useState<OrganizationRole>("member");
   const [reason, setReason] = useState("");
+  const [internalNote, setInternalNote] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const [note, setNote] = useState<string | null>(null);
@@ -113,7 +114,7 @@ export function OrganizationDetail() {
   async function review(decision: "verify" | "reject") {
     setBusy(true); setError(null); setNote(null);
     try {
-      await client.reviewOrganization(id, decision, reason);
+      await client.reviewOrganization(id, decision, { reason, internal_note: internalNote });
       setNote(decision === "verify" ? "Organization marked verified." : "Organization marked rejected.");
       org.reload();
     } catch (err) {
@@ -130,9 +131,10 @@ export function OrganizationDetail() {
   return (
     <div className="container">
       <PageHead eyebrow={`${current.country_code} · ${current.verification_status}`} title={current.display_name}>
-        <p>{current.legal_name}. {current.description || "No public description yet."}</p>
+        <p>{current.legal_name}. {current.description || "No public description yet."} An organization campaign is public only while verification is exactly verified. A later rejection takes it off the public site. Existing donations are not reversed.</p>
       </PageHead>
-      {current.rejection_reason && <Notice tone="failure" title="Verification was rejected"><p>{current.rejection_reason}</p></Notice>}
+      {current.rejection_reason && <Notice tone="failure" title="Verification was rejected" testId="org-public-reason"><p>{current.rejection_reason}</p></Notice>}
+      {current.internal_review_note && <Notice tone="neutral" title="Internal review note" testId="org-internal-note"><p>{current.internal_review_note}</p></Notice>}
       {note && <Notice tone="success" title={note} />}
       {error != null && <ErrorNotice error={error} />}
       <div className="layout-2">
@@ -150,8 +152,8 @@ export function OrganizationDetail() {
               <h2>Members</h2>
               {members.loading && !members.data ? <Loading /> : (
                 <ul className="stack" style={{ listStyle: "none", padding: 0, margin: 0 }}>
-                  {(members.data ?? []).map((member) => (
-                    <li key={member.user_id} className="card">{member.email ?? member.user_id} <span className="small muted">· {member.role}</span></li>
+                  {(members.data ?? []).map((member, index) => (
+                    <li key={member.user_id ?? `${member.role}-${index}`} className="card" data-testid="org-member">{member.email ?? "Member"} <span className="small muted">· {member.role}</span></li>
                   ))}
                 </ul>
               )}
@@ -176,8 +178,11 @@ export function OrganizationDetail() {
             <form className="card form" onSubmit={(e) => e.preventDefault()}>
               <h2>Verification</h2>
               <p className="small muted">Reviewers cannot verify an organization they belong to. Verification does not approve campaigns or release funds.</p>
-              <Field label="Rejection reason" htmlFor="reject-reason" help="Required only when rejecting">
+              <Field label="Public explanation" htmlFor="reject-reason" help="Shown on the organization profile. Required only when rejecting.">
                 <textarea id="reject-reason" className="textarea" value={reason} onChange={(e) => setReason(e.target.value)} />
+              </Field>
+              <Field label="Internal note" htmlFor="internal-note" help="Reviewers only. Not shown to members or the public.">
+                <textarea id="internal-note" className="textarea" value={internalNote} onChange={(e) => setInternalNote(e.target.value)} />
               </Field>
               <div className="row">
                 <Button type="button" busy={busy} onClick={() => review("verify")}>Verify</Button>

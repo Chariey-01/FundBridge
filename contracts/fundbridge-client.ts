@@ -70,14 +70,18 @@ export type OrganizationRole = "owner" | "admin" | "campaign_manager" | "member"
 export interface Organization {
   id: string; legal_name: string; display_name: string; slug: string; description: string;
   country_code: string; verification_status: VerificationStatus | "unverified" | "verified" | "rejected";
+  /** Public explanation. Null when the organization has not been rejected. */
   rejection_reason?: string | null;
+  /** Present only for a reviewer or admin who is not a member of this organization. */
+  internal_review_note?: string | null;
   membership?: { role: OrganizationRole; status: string };
 }
 export interface OrganizationInput {
   legal_name: string; display_name: string; slug: string; description?: string; country_code: string;
 }
 export interface OrganizationMember {
-  user_id: string; email: string | null; role: OrganizationRole; status: string;
+  /** Omitted for ordinary members. Owners, admins and campaign managers still receive it. */
+  user_id?: string; email?: string | null; role: OrganizationRole; status: string;
 }
 export interface CampaignFunds {
   campaign_id: string; goal: Money; visibility: "public" | "full"; source: "ledger"; as_of: string;
@@ -276,8 +280,8 @@ export class FundBridgeClient {
     return this.data<{ user_id: string; role: OrganizationRole; status: string }>("POST", `/api/v1/organizations/${encodeURIComponent(id)}/members`, { body: input });
   }
   organizationCampaigns(id: string) { return this.data<Campaign[]>("GET", `/api/v1/organizations/${encodeURIComponent(id)}/campaigns`); }
-  reviewOrganization(id: string, decision: "verify" | "reject", reason?: string) {
-    return this.data<Organization>("POST", `/api/v1/organizations/${encodeURIComponent(id)}/verification`, { body: { decision, reason } });
+  reviewOrganization(id: string, decision: "verify" | "reject", input: { reason?: string; internal_note?: string } = {}) {
+    return this.data<Organization>("POST", `/api/v1/organizations/${encodeURIComponent(id)}/verification`, { body: { decision, ...input } });
   }
   updateCampaign(id: string, changes: Partial<Pick<Campaign, "title" | "description" | "category">>) { return this.data<Campaign>("PATCH", `/api/v1/campaigns/${encodeURIComponent(id)}`, { body: changes }); }
   submitCampaign(id: string) { return this.data<Campaign>("POST", `/api/v1/campaigns/${encodeURIComponent(id)}/submit`); }

@@ -35,10 +35,12 @@ class Config:
     @classmethod
     def validate(cls):
         production = os.environ.get("FLASK_ENV") == "production" or os.environ.get("FUNDBRIDGE_ENV") == "production"
-        if not production:
+        # Vercel sets VERCEL=1 for every build and runtime. Do not boot a sqlite fallback there.
+        hosted = production or os.environ.get("VERCEL") == "1"
+        if not hosted:
             return
         if not os.environ.get("SECRET_KEY") or not os.environ.get("JWT_SECRET_KEY"):
-            raise RuntimeError("SECRET_KEY and JWT_SECRET_KEY are required in production")
+            raise RuntimeError("SECRET_KEY and JWT_SECRET_KEY are required in production or on Vercel")
         url = os.environ.get("DATABASE_URL") or ""
         if not url.startswith("postgres"):
-            raise RuntimeError("DATABASE_URL must be a PostgreSQL URL in production; SQLite is not allowed")
+            raise RuntimeError("DATABASE_URL must be a PostgreSQL URL in production or on Vercel; SQLite is not allowed")

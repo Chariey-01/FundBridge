@@ -30,7 +30,10 @@ class Organization(Timestamped, db.Model):
     description = db.Column(db.Text, nullable=False)
     country_code = db.Column(db.String(2), nullable=False)
     verification_status = db.Column(db.String(32), nullable=False, default="unverified")
+    # Public explanation shown on the organization profile. Not the reviewer's private note.
     rejection_reason = db.Column(db.String(500), nullable=True)
+    # Reviewer-only. Never included in a public or member response.
+    internal_review_note = db.Column(db.String(2000), nullable=True)
     created_by_user_id = db.Column(db.String(36), db.ForeignKey("user.id"), nullable=False, index=True)
 
 

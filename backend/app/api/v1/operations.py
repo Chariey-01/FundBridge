@@ -30,7 +30,6 @@ from app.models.core import (
     AuditLog,
     BeneficiaryProfile,
     Campaign,
-    CampaignStatus,
     Payout,
     PayoutStatus,
     Role,
@@ -38,6 +37,7 @@ from app.models.core import (
 )
 from app.security.auth import roles_allowed
 from app.services.ledger import available_funds
+from app.services.organization_publication import is_publicly_published
 
 bp = Blueprint("operations", __name__)
 
@@ -200,7 +200,7 @@ def campaign_funds(campaign_id: str):
     if beneficiary and beneficiary.user_id:
         owner_ids.add(beneficiary.user_id)
     full = actor is not None and (actor.id in owner_ids or actor.role in (Role.reviewer.value, Role.admin.value))
-    if campaign.status != CampaignStatus.published and not full:
+    if not is_publicly_published(campaign) and not full:
         return unauthenticated() if actor is None else error("FORBIDDEN", "You are not authorized to perform this action.", 403)
 
     currency = campaign.goal_currency

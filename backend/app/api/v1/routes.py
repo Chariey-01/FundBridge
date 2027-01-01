@@ -13,7 +13,8 @@ from app.integrations.payments.paypal import PayPalSandboxAdapter
 from app.integrations.payouts.simulator import PayoutSimulator
 from app.models.core import (AuditLog, BeneficiaryProfile, Campaign, CampaignStatus, Donation, DonationStatus, Payout, PayoutStatus, ProviderWebhookEvent, Role, User, uuid_str)
 from app.models.organizations import CAMPAIGN_ROLES, Organization
-from app.api.v1.organizations import active_membership, register as register_organizations, require_org_role
+from app.api.v1.organizations import active_membership, register as register_organizations, require_org_role, require_verified_for_publication
+from app.services.organization_publication import is_publicly_published, restrict_to_public_campaigns
 from app.security.auth import current_user, roles_allowed
 from app.services.ledger import release_payout, reserve_payout
 from app.services.payments import mark_donation_completed, reverse_donation
@@ -94,7 +95,7 @@ def me():
 
 @api.get("/campaigns")
 def list_campaigns():
-    q=Campaign.query.filter_by(status=CampaignStatus.published)
+    q=restrict_to_public_campaigns(Campaign.query.filter_by(status=CampaignStatus.published))
     if request.args.get("category"): q=q.filter_by(category=request.args["category"])
     # Plain keyword search (no AI dependency), composed with the exact category filter.
     term=(request.args.get("q") or "").strip()[:100]
@@ -108,7 +109,7 @@ def campaign_detail(campaign_id):
     x=Campaign.query.get_or_404(campaign_id)
     actor=jwt_actor_resolver()
     privileged=actor is not None and (actor.id == x.creator_id or actor.role in (Role.reviewer.value,Role.admin.value))
-    if x.status != CampaignStatus.published:
+    if not is_publicly_published(x):
         u=current_user()
         if u.id != x.creator_id and u.role not in (Role.reviewer,Role.admin): raise PermissionError("FORBIDDEN")
         privileged=True
@@ -168,6 +169,7 @@ def review_campaign(campaign_id):
     if campaign.organization_id and active_membership(campaign.organization_id, g.current_user.id):
         raise PermissionError("SELF_REVIEW_FORBIDDEN")
     if decision == "approve":
+        require_verified_for_publication(campaign.organization_id)
         campaign.status=CampaignStatus.published; campaign.review_status="approved"; campaign.published_at=datetime.now(timezone.utc)
     elif decision == "reject": campaign.status=CampaignStatus.draft; campaign.review_status="rejected"
     else: raise ValueError("VALIDATION_ERROR")
@@ -242,7 +244,7 @@ def donation_order():
             response["approval_url"]=approval_url(order)
         return ok(response)
     campaign=Campaign.query.get(data.get("campaign_id"))
-    if not campaign or campaign.status != CampaignStatus.published: raise ValueError("CAMPAIGN_NOT_AVAILABLE")
+    if not is_publicly_published(campaign): raise ValueError("CAMPAIGN_NOT_AVAILABLE")
     # id is assigned now (not at INSERT) because PayPal must receive it as purchase_units[0].reference_id;
     # capture later rejects any order whose reference_id is not this donation's id.
     donation=Donation(id=uuid_str(),campaign_id=campaign.id,donor_id=donor.id,amount=money(data.get("amount")),currency=currency(data.get("currency")),provider="paypal",idempotency_key=key,idempotency_fingerprint=request_fingerprint,status=DonationStatus.pending)
@@ -441,7 +443,7 @@ def payout_detail(payout_id):
 @api.get("/organizations/<org_id>/campaigns")
 def organization_campaigns(org_id):
     org=Organization.query.get_or_404(org_id)
-    rows=Campaign.query.filter_by(organization_id=org.id, status=CampaignStatus.published).order_by(Campaign.published_at.desc()).limit(50)
+    rows=[] if org.verification_status != "verified" else Campaign.query.filter_by(organization_id=org.id, status=CampaignStatus.published).order_by(Campaign.published_at.desc()).limit(50)
     return ok([serialize_campaign(x) for x in rows])
 
 register_organizations(api, ok)
