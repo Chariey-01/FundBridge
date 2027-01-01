@@ -85,7 +85,7 @@ Configuration, the model decision and how to verify with a real key: [`docs/inte
 ```bash
 pip install -r backend/requirements-deploy.txt                  # requirements.txt + gunicorn
 cd backend
-flask --app run:app db upgrade                                  # every deploy; Alembic head: c8d4e2a1b907
+flask --app run:app db upgrade                                  # every deploy; Alembic head: b7c1d4e8f902
 gunicorn -w 1 --threads 8 -b 0.0.0.0:$PORT run:app              # start command
 ```
 
