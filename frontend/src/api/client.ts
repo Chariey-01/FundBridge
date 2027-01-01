@@ -8,7 +8,7 @@ export {
   channelModes,
   presentDonation,
   presentPayout,
-} from "../../../contracts/fundbridge-client.ts";
+} from "../../contracts/fundbridge-client.ts";
 export type {
   AccountSummary,
   BeneficiaryProfile,
@@ -30,8 +30,8 @@ export type {
   StatusPresentation,
   Tone,
   VerificationStatus,
-} from "../../../contracts/fundbridge-client.ts";
-export type { DonationStatus, IntegrationStatus, PayoutStatus } from "../../../contracts/ai-messaging.types.ts";
+} from "../../contracts/fundbridge-client.ts";
+export type { DonationStatus, IntegrationStatus, PayoutStatus } from "../../contracts/ai-messaging.types.ts";
 
 /** Same origin by default: the dev/preview servers proxy /api to the Flask backend. */
 export function apiBaseUrl(): string {
