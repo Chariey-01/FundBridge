@@ -4,12 +4,15 @@ import { Button, ErrorNotice, Field, PageHead } from "../components/ui.tsx";
 import { hasErrors, slugify, validateNewCampaign } from "../lib/campaignForm.ts";
 import { DONATION_CURRENCIES, normaliseAmount } from "../lib/money.ts";
 import { CATEGORIES } from "../lib/status.ts";
+import { useResource } from "../lib/useResource.ts";
 import { useSession } from "../session/SessionContext.tsx";
 
 export function CampaignNew() {
   const { client } = useSession();
   const navigate = useNavigate();
-  const [v, setV] = useState({ title: "", slug: "", description: "", category: "", goal: "", currency: "USD", beneficiaryId: "" });
+  const orgs = useResource(() => client.myOrganizations(), [client]);
+  const manageable = (orgs.data ?? []).filter((org) => org.membership && ["owner", "admin", "campaign_manager"].includes(org.membership.role));
+  const [v, setV] = useState({ title: "", slug: "", description: "", category: "", goal: "", currency: "USD", beneficiaryId: "", organizationId: "" });
   const [slugEdited, setSlugEdited] = useState(false);
   const [touched, setTouched] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -27,6 +30,7 @@ export function CampaignNew() {
       const created = await client.createCampaign({
         beneficiary_id: v.beneficiaryId.trim(), title: v.title.trim(), slug: v.slug, description: v.description.trim(),
         category: v.category, goal_amount: normaliseAmount(v.goal), goal_currency: v.currency,
+        ...(v.organizationId ? { organization_id: v.organizationId } : {}),
       });
       navigate(`/creator/campaigns/${created.id}`, { state: { created: true } });
     } catch (err) {
@@ -69,6 +73,12 @@ export function CampaignNew() {
         </Field>
         <Field label="Beneficiary reference" htmlFor="beneficiary" help="The agent who onboarded the beneficiary gives you this reference. Creators cannot look up beneficiaries." error={show("beneficiaryId")}>
           <input id="beneficiary" className="input mono" value={v.beneficiaryId} autoComplete="off" spellCheck={false} aria-invalid={!!show("beneficiaryId")} onChange={(e) => set("beneficiaryId")(e.target.value)} />
+        </Field>
+        <Field label="Organization" htmlFor="organization" help="Optional. Leave this as yourself if you are organizing the campaign personally. An organization campaign cannot be published, and does not stay public, unless that organization is verified.">
+          <select id="organization" className="select" value={v.organizationId} onChange={(e) => set("organizationId")(e.target.value)}>
+            <option value="">Myself, not an organization</option>
+            {manageable.map((org) => <option key={org.id} value={org.id}>{org.display_name}</option>)}
+          </select>
         </Field>
         <p className="small muted" style={{ margin: 0 }}>The goal, currency and beneficiary cannot be changed after the draft is saved.</p>
         {error != null && <ErrorNotice error={error} />}

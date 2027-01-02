@@ -1,0 +1,6 @@
+# Vercel’s Flask project (root directory `backend`) will not build until one
+# entrypoint is named. `run:app` is the Flask application in run.py.
+# A successful build is not a working API: production and Vercel refuse to boot
+# without PostgreSQL and the required secrets. Migrations are not run by the build.
+[tool.vercel]
+entrypoint = "run:app"

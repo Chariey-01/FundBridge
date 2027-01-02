@@ -108,6 +108,8 @@ def jwt_auth_failure() -> tuple[str, str, int]:
 class SqlCampaignCatalog:
     def search(self, filters: SearchFilters, limit: int) -> Sequence[PublicCampaignSummary]:
         query = Campaign.query.filter(Campaign.status == CampaignStatus.published)
+        from app.services.organization_publication import restrict_to_public_campaigns
+        query = restrict_to_public_campaigns(query)
         if filters.category:
             query = query.filter(Campaign.category == filters.category)
         if filters.country_code:

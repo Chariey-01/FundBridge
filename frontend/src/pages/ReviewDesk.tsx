@@ -24,7 +24,7 @@ export function ReviewDesk() {
   return (
     <div className="container">
       <PageHead eyebrow="Review desk" title="Decisions waiting for you">
-        <p>Every decision is recorded in the audit log. You cannot review your own campaign, verify your own profile or approve a payout you requested.</p>
+        <p>Every decision is recorded in the audit log. You cannot review your own campaign, verify your own profile, approve a payout you requested, or verify an organization you belong to.</p>
       </PageHead>
       <div className="tabs" role="tablist" aria-label="Review queues">
         {TABS.map((t) => (

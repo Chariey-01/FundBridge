@@ -12,6 +12,9 @@ from app.integrations.http_envelope import error
 from app.integrations.payments.paypal import PayPalSandboxAdapter
 from app.integrations.payouts.simulator import PayoutSimulator
 from app.models.core import (AuditLog, BeneficiaryProfile, Campaign, CampaignStatus, Donation, DonationStatus, Payout, PayoutStatus, ProviderWebhookEvent, Role, User, uuid_str)
+from app.models.organizations import CAMPAIGN_ROLES, Organization
+from app.api.v1.organizations import active_membership, register as register_organizations, require_org_role, require_verified_for_publication
+from app.services.organization_publication import is_publicly_published, restrict_to_public_campaigns
 from app.security.auth import current_user, roles_allowed
 from app.services.ledger import release_payout, reserve_payout
 from app.services.payments import mark_donation_completed, reverse_donation
@@ -42,7 +45,7 @@ def idempotency_lock(actor_id, key):
     db.session.execute(text("SELECT pg_advisory_xact_lock(:lock_id)"), {"lock_id": lock_id})
 def serialize_campaign(x, *, include_beneficiary=False, include_raised=False, include_timestamps=False,
                        include_submission_timestamp=False):
-    data={"id":x.id,"title":x.title,"slug":x.slug,"description":x.description,"category":x.category,"goal":{"amount":str(x.goal_amount),"currency":x.goal_currency},"status":x.status.value,"review_status":x.review_status}
+    data={"id":x.id,"title":x.title,"slug":x.slug,"description":x.description,"category":x.category,"goal":{"amount":str(x.goal_amount),"currency":x.goal_currency},"status":x.status.value,"review_status":x.review_status,"organization_id":x.organization_id}
     if include_beneficiary: data["beneficiary_id"]=x.beneficiary_id
     if include_raised: data["raised"]=raised_total(x.id, x.goal_currency).to_dict()
     if include_timestamps:
@@ -92,7 +95,7 @@ def me():
 
 @api.get("/campaigns")
 def list_campaigns():
-    q=Campaign.query.filter_by(status=CampaignStatus.published)
+    q=restrict_to_public_campaigns(Campaign.query.filter_by(status=CampaignStatus.published))
     if request.args.get("category"): q=q.filter_by(category=request.args["category"])
     # Plain keyword search (no AI dependency), composed with the exact category filter.
     term=(request.args.get("q") or "").strip()[:100]
@@ -106,7 +109,7 @@ def campaign_detail(campaign_id):
     x=Campaign.query.get_or_404(campaign_id)
     actor=jwt_actor_resolver()
     privileged=actor is not None and (actor.id == x.creator_id or actor.role in (Role.reviewer.value,Role.admin.value))
-    if x.status != CampaignStatus.published:
+    if not is_publicly_published(x):
         u=current_user()
         if u.id != x.creator_id and u.role not in (Role.reviewer,Role.admin): raise PermissionError("FORBIDDEN")
         privileged=True
@@ -121,7 +124,16 @@ def create_campaign():
     if not (3<=len(title)<=160 and len(description)>=20 and re.fullmatch(r"[a-z0-9-]{3,180}",slug) and data.get("category")): raise ValueError("VALIDATION_ERROR")
     beneficiary=BeneficiaryProfile.query.get(data.get("beneficiary_id"))
     if not beneficiary: raise ValueError("BENEFICIARY_NOT_FOUND")
-    x=Campaign(creator_id=g.current_user.id,beneficiary_id=beneficiary.id,title=title,slug=slug,description=description,category=data["category"],goal_amount=money(data.get("goal_amount")),goal_currency=currency(data.get("goal_currency")))
+    organization_id=data.get("organization_id")
+    if organization_id in ("", None):
+        organization_id=None
+    elif not isinstance(organization_id, str):
+        raise ValueError("VALIDATION_ERROR")
+    elif Organization.query.get(organization_id) is None:
+        raise ValueError("ORGANIZATION_NOT_FOUND")
+    else:
+        require_org_role(organization_id, g.current_user.id, CAMPAIGN_ROLES)
+    x=Campaign(creator_id=g.current_user.id,beneficiary_id=beneficiary.id,organization_id=organization_id,title=title,slug=slug,description=description,category=data["category"],goal_amount=money(data.get("goal_amount")),goal_currency=currency(data.get("goal_currency")))
     # Flush first so the generated campaign id exists before the audit row is inserted.
     # Both writes remain in one transaction and roll back together on failure.
     try:
@@ -154,7 +166,10 @@ def review_campaign(campaign_id):
     campaign=Campaign.query.get_or_404(campaign_id); decision=body().get("decision")
     if campaign.status != CampaignStatus.submitted: raise ValueError("INVALID_CAMPAIGN_TRANSITION")
     if campaign.creator_id == g.current_user.id: raise PermissionError("SELF_REVIEW_FORBIDDEN")
+    if campaign.organization_id and active_membership(campaign.organization_id, g.current_user.id):
+        raise PermissionError("SELF_REVIEW_FORBIDDEN")
     if decision == "approve":
+        require_verified_for_publication(campaign.organization_id)
         campaign.status=CampaignStatus.published; campaign.review_status="approved"; campaign.published_at=datetime.now(timezone.utc)
     elif decision == "reject": campaign.status=CampaignStatus.draft; campaign.review_status="rejected"
     else: raise ValueError("VALIDATION_ERROR")
@@ -229,7 +244,7 @@ def donation_order():
             response["approval_url"]=approval_url(order)
         return ok(response)
     campaign=Campaign.query.get(data.get("campaign_id"))
-    if not campaign or campaign.status != CampaignStatus.published: raise ValueError("CAMPAIGN_NOT_AVAILABLE")
+    if not is_publicly_published(campaign): raise ValueError("CAMPAIGN_NOT_AVAILABLE")
     # id is assigned now (not at INSERT) because PayPal must receive it as purchase_units[0].reference_id;
     # capture later rejects any order whose reference_id is not this donation's id.
     donation=Donation(id=uuid_str(),campaign_id=campaign.id,donor_id=donor.id,amount=money(data.get("amount")),currency=currency(data.get("currency")),provider="paypal",idempotency_key=key,idempotency_fingerprint=request_fingerprint,status=DonationStatus.pending)
@@ -424,3 +439,11 @@ def payout_detail(payout_id):
         beneficiary=BeneficiaryProfile.query.filter_by(user_id=u.id).first()
         if not beneficiary or beneficiary.id != payout.beneficiary_id: raise PermissionError("FORBIDDEN")
     return ok(serialize_payout(payout))
+
+@api.get("/organizations/<org_id>/campaigns")
+def organization_campaigns(org_id):
+    org=Organization.query.get_or_404(org_id)
+    rows=[] if org.verification_status != "verified" else Campaign.query.filter_by(organization_id=org.id, status=CampaignStatus.published).order_by(Campaign.published_at.desc()).limit(50)
+    return ok([serialize_campaign(x) for x in rows])
+
+register_organizations(api, ok)

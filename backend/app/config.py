@@ -1,12 +1,30 @@
 import os
 
 
+def database_url_from_env():
+    """Return DATABASE_URL, rewriting legacy postgres:// URLs for psycopg v3."""
+    url = os.environ.get("DATABASE_URL") or ""
+    if url.startswith("postgres://"):
+        return "postgresql+psycopg://" + url[len("postgres://"):]
+    if url.startswith("postgresql://"):
+        return "postgresql+psycopg://" + url[len("postgresql://"):]
+    return url or None
+
+
+def frontend_origins_from_env():
+    raw = os.environ.get("FRONTEND_ORIGINS") or os.environ.get("FRONTEND_ORIGIN") or ""
+    return [part.strip() for part in raw.split(",") if part.strip()]
+
+
 class Config:
     SECRET_KEY = os.environ.get("SECRET_KEY")
     JWT_SECRET_KEY = os.environ.get("JWT_SECRET_KEY")
-    SQLALCHEMY_DATABASE_URI = os.environ.get("DATABASE_URL", "sqlite:///fundbridge.db")
+    # Local development may use SQLite. Production never falls back to it: validate() refuses to boot.
+    SQLALCHEMY_DATABASE_URI = database_url_from_env() or "sqlite:///fundbridge.db"
     SQLALCHEMY_TRACK_MODIFICATIONS = False
-    FRONTEND_ORIGIN = os.environ.get("FRONTEND_ORIGIN")
+    DEBUG = False
+    FRONTEND_ORIGINS = frontend_origins_from_env()
+    FRONTEND_ORIGIN = FRONTEND_ORIGINS[0] if FRONTEND_ORIGINS else None
     PAYPAL_CLIENT_ID = os.environ.get("PAYPAL_CLIENT_ID")
     PAYPAL_CLIENT_SECRET = os.environ.get("PAYPAL_CLIENT_SECRET")
     PAYPAL_BASE_URL = os.environ.get("PAYPAL_BASE_URL", "https://api-m.sandbox.paypal.com")
@@ -16,7 +34,13 @@ class Config:
 
     @classmethod
     def validate(cls):
-        if not cls.SECRET_KEY or not cls.JWT_SECRET_KEY:
-            # Development/testing may set explicit overrides; production must not start insecurely.
-            if os.environ.get("FLASK_ENV") == "production":
-                raise RuntimeError("SECRET_KEY and JWT_SECRET_KEY are required in production")
+        production = os.environ.get("FLASK_ENV") == "production" or os.environ.get("FUNDBRIDGE_ENV") == "production"
+        # Vercel sets VERCEL=1 for every build and runtime. Do not boot a sqlite fallback there.
+        hosted = production or os.environ.get("VERCEL") == "1"
+        if not hosted:
+            return
+        if not os.environ.get("SECRET_KEY") or not os.environ.get("JWT_SECRET_KEY"):
+            raise RuntimeError("SECRET_KEY and JWT_SECRET_KEY are required in production or on Vercel")
+        url = os.environ.get("DATABASE_URL") or ""
+        if not url.startswith("postgres"):
+            raise RuntimeError("DATABASE_URL must be a PostgreSQL URL in production or on Vercel; SQLite is not allowed")

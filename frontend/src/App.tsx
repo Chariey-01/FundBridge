@@ -14,6 +14,7 @@ import { Home } from "./pages/Home.tsx";
 import { MyDonations } from "./pages/MyDonations.tsx";
 import { NotFound } from "./pages/NotFound.tsx";
 import { Onboard } from "./pages/Onboard.tsx";
+import { Organizations, OrganizationDetail } from "./pages/Organizations.tsx";
 import { Register } from "./pages/Register.tsx";
 import { ReviewDesk } from "./pages/ReviewDesk.tsx";
 import { SignIn } from "./pages/SignIn.tsx";
@@ -26,6 +27,8 @@ export function App() {
         <Route index element={<Home />} />
         <Route path="campaigns" element={<Browse />} />
         <Route path="campaigns/:id" element={<CampaignDetail />} />
+        <Route path="organizations" element={<Organizations />} />
+        <Route path="organizations/:id" element={<OrganizationDetail />} />
         <Route path="system" element={<SystemModes />} />
         <Route path="signin" element={<SignIn />} />
         <Route path="register" element={<Register />} />
